@@ -125,7 +125,7 @@ impl Target {
 }
 
 /// One depot to download or verify.
-pub(crate) struct DepotJob {
+pub(crate) struct DepotJob<'a> {
     pub app_id: u32,
     pub depot_id: u32,
     pub manifest_id: u64,
@@ -138,6 +138,8 @@ pub(crate) struct DepotJob {
     pub trusted_files: Arc<HashSet<String>>,
     /// The only files to write, when set.
     pub only_files: Option<Arc<HashSet<String>>>,
+    /// The manifest, when already read.
+    pub manifest: Option<&'a steam_cdn::DepotManifest>,
 }
 
 impl SteamClient {
@@ -733,6 +735,7 @@ impl SteamClient {
                                 .map(|s| Arc::clone(&s.in_place))
                                 .unwrap_or_default(),
                             only_files: target.stage().map(|stage| Arc::clone(&stage.changed)),
+                            manifests: target.stage().map(|stage| &stage.manifests),
                         },
                     )
                     .await
@@ -863,6 +866,7 @@ impl SteamClient {
                 verify_mode: false,
                 trusted_files: Arc::default(),
                 only_files: None,
+                manifest: None,
             },
             dest,
             shared_state,
@@ -882,7 +886,7 @@ impl SteamClient {
     /// used to decide whether to add this depot's size to `state.total_bytes`.
     pub(crate) async fn download_depot_to_with_hosts(
         &self,
-        job: DepotJob,
+        job: DepotJob<'_>,
         dest: &std::path::Path,
         shared_state: Arc<std::sync::RwLock<crate::core::models::DownloadState>>,
         hosts: &[ContentHost],
@@ -897,6 +901,7 @@ impl SteamClient {
             verify_mode,
             trusted_files,
             only_files,
+            manifest,
         } = job;
         // A valid depot key is exactly 32 bytes; a short/all-zero key would
         // decrypt chunks to garbage (the chunk path then fails the zip parse
@@ -908,19 +913,15 @@ impl SteamClient {
             key.iter().all(|&b| b == 0)
         );
 
-        let manifest_code = match self
-            .get_manifest_request_code(app_id, depot_id, manifest_id)
-            .await
-        {
-            Ok(code) => Some(code),
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to get manifest request code for depot {}: {}",
-                    depot_id,
-                    e
-                );
-                None
-            }
+        let manifest_code = if manifest.is_some() {
+            None
+        } else {
+            self.get_manifest_request_code(app_id, depot_id, manifest_id)
+                .await
+                .inspect_err(|e| {
+                    tracing::warn!("Failed to get manifest request code for depot {depot_id}: {e}");
+                })
+                .ok()
         };
 
         let depot_size = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -928,9 +929,9 @@ impl SteamClient {
         let mut last_error: Option<steam_cdn::Error> = None;
 
         // Counters before this depot, per attempt.
-        let (base_downloaded, base_reused) = shared_state
+        let (base_downloaded, base_reused, base_total) = shared_state
             .read()
-            .map(|s| (s.downloaded_bytes, s.reused_bytes))
+            .map(|s| (s.downloaded_bytes, s.reused_bytes, s.total_bytes))
             .unwrap_or_default();
 
         let _limit = LimitWatcher::start().await;
@@ -949,6 +950,7 @@ impl SteamClient {
             if let Ok(mut state) = shared_state.write() {
                 state.downloaded_bytes = base_downloaded;
                 state.reused_bytes = base_reused;
+                state.total_bytes = base_total;
                 state.depot_downloaded_bytes = 0;
             }
 
@@ -991,21 +993,38 @@ impl SteamClient {
 
             let abort_signal = shared_state.read().ok().map(|s| s.abort_signal.clone());
 
-            match cdn_client
-                .download_depot(
-                    app_id,
-                    depot_id,
-                    manifest_id,
-                    &key,
-                    dest,
-                    manifest_code,
-                    verify_mode,
-                    abort_signal,
-                    Some(on_progress),
-                    Some(on_manifest.clone()),
-                )
-                .await
-            {
+            let downloaded = match manifest {
+                Some(manifest) => {
+                    on_manifest(manifest.original_size());
+                    cdn_client
+                        .download_from_manifest(
+                            manifest.clone(),
+                            &key,
+                            dest,
+                            verify_mode,
+                            abort_signal,
+                            Some(on_progress),
+                        )
+                        .await
+                }
+                None => {
+                    cdn_client
+                        .download_depot(
+                            app_id,
+                            depot_id,
+                            manifest_id,
+                            &key,
+                            dest,
+                            manifest_code,
+                            verify_mode,
+                            abort_signal,
+                            Some(on_progress),
+                            Some(on_manifest),
+                        )
+                        .await
+                }
+            };
+            match downloaded {
                 Ok(_) => {
                     if download_aborted(&shared_state) {
                         return Err(aborted_error());
