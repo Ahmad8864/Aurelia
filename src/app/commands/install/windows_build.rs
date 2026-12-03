@@ -12,10 +12,19 @@ pub(super) enum PendingMapping {
 }
 
 impl PendingMapping {
-    /// The file [`apply_mapping`] writes.
+    /// The file [`Self::write`] writes.
     pub(super) fn config_vdf(&self) -> PathBuf {
         let (Self::Add { root, .. } | Self::Remove { root, .. }) = self;
         root.join("config").join("config.vdf")
+    }
+
+    /// Write the change; whether it changed anything.
+    pub(super) fn write(&self, app_id: u32) -> Result<bool> {
+        match self {
+            Self::Add { root, tool } => mapping::ensure_app_mapping(root, app_id, tool)
+                .map(|written| matches!(written, MappingWrite::Added)),
+            Self::Remove { root, .. } => mapping::remove_app_mapping_file(root, app_id),
+        }
     }
 
     /// Fail, saying what Steam would `swap`, if a lease on the change would.
@@ -24,7 +33,7 @@ impl PendingMapping {
     }
 }
 
-/// What [`apply_mapping`] changed.
+/// What [`PendingMapping::write`] changed.
 #[derive(Default)]
 pub(super) struct AppliedMapping {
     pub(super) added: Option<String>,
@@ -110,8 +119,13 @@ pub(super) fn plan_unmapping(client: &SteamClient, app_id: u32) -> Result<Option
     Ok(Some(pending))
 }
 
-/// Write the change; failures only warn.
-pub(super) fn apply_mapping(pending: &PendingMapping, app_id: u32, json: bool) -> AppliedMapping {
+/// Report what [`PendingMapping::write`] did; failures only warn.
+pub(super) fn report_mapping(
+    pending: &PendingMapping,
+    written: Result<bool>,
+    app_id: u32,
+    json: bool,
+) -> AppliedMapping {
     let warn = |err: anyhow::Error| {
         tracing::warn!("Steam Play tool not updated for {app_id}: {err:#}");
         if !json {
@@ -123,9 +137,8 @@ pub(super) fn apply_mapping(pending: &PendingMapping, app_id: u32, json: bool) -
     };
     let mut applied = AppliedMapping::default();
     match pending {
-        PendingMapping::Add { root, tool } => match mapping::ensure_app_mapping(root, app_id, tool)
-        {
-            Ok(MappingWrite::Added) => {
+        PendingMapping::Add { tool, .. } => match written {
+            Ok(true) => {
                 if !json {
                     cli_println!(
                         "Set Steam Play tool {tool} for {app_id} so Steam keeps the Windows build."
@@ -133,24 +146,22 @@ pub(super) fn apply_mapping(pending: &PendingMapping, app_id: u32, json: bool) -
                 }
                 applied.added = Some(tool.clone());
             }
-            Ok(MappingWrite::Existing(_)) => {}
+            Ok(false) => {}
             Err(err) => warn(err),
         },
-        PendingMapping::Remove { root, tool } => {
-            match mapping::remove_app_mapping_file(root, app_id) {
-                Ok(true) => {
-                    if !json {
-                        cli_println!(
-                            "Removed Steam Play tool {tool} from {app_id} so Steam keeps the \
-                             native build."
-                        );
-                    }
-                    applied.removed = Some(tool.clone());
+        PendingMapping::Remove { tool, .. } => match written {
+            Ok(true) => {
+                if !json {
+                    cli_println!(
+                        "Removed Steam Play tool {tool} from {app_id} so Steam keeps the \
+                         native build."
+                    );
                 }
-                Ok(false) => {}
-                Err(err) => warn(err),
+                applied.removed = Some(tool.clone());
             }
-        }
+            Ok(false) => {}
+            Err(err) => warn(err),
+        },
     }
     applied
 }

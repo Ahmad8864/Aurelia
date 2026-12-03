@@ -246,7 +246,7 @@ impl Stage {
         downloaded: &[(u32, u64, u64)],
     ) -> Result<Lease> {
         let download = format!("{what} is downloaded and staged");
-        let lease = lease_to_apply(client, &self.manifest_path, &download).await?;
+        let lease = lease_to_apply(client, &[&self.manifest_path], &download).await?;
         // Many renames, while Steam stays closed.
         tokio::task::block_in_place(|| self.commit(&lease, downloaded))?;
         Ok(lease)
@@ -403,13 +403,14 @@ pub(super) fn skip_unreadable(
     Ok(())
 }
 
-/// Lease the record to apply a finished `download`, which a refusal says waits.
+/// Lease `files`, the record among them, to apply a finished `download`, which a
+/// refusal says waits.
 pub(crate) async fn lease_to_apply(
     client: &SteamClient,
-    manifest_path: &Path,
+    files: &[&Path],
     download: &str,
 ) -> Result<Lease> {
-    match client.lease_steam_files(&[manifest_path]).await {
+    match client.lease_steam_files(files).await {
         Err(err) if classify(&err).kind == ErrorKind::SteamRunning => {
             Err(super::steam_running(download))
         }

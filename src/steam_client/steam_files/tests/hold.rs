@@ -235,3 +235,27 @@ fn a_restart_ends_once_steam_shows_as_running() {
         "the next lease would write while Steam boots"
     );
 }
+
+#[tokio::test]
+async fn a_new_install_with_a_steam_play_tool_is_refused_before_it_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.vdf");
+    std::fs::write(&config, "").unwrap();
+    let hold = hold();
+    let refuse = SteamClient::new().unwrap();
+    set_steam(|s| s.running = true);
+
+    let with = RecordWith {
+        file: config,
+        change: Box::new(|| panic!("the tool was set while Steam runs")),
+    };
+    let fresh = dir.path().join("appmanifest_2.acf");
+    let leased = RecordWith::lease(Some(with), &fresh, async |files| {
+        let files = files.iter().map(|f| f.to_path_buf()).collect();
+        hold.lease(files, refuse.steam_files.clone())
+    });
+    let Err(err) = leased.await else {
+        panic!("a new install was recorded while Steam runs");
+    };
+    assert_eq!(classify(&err).kind, ErrorKind::SteamRunning);
+}

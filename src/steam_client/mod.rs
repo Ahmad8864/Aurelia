@@ -122,7 +122,7 @@ mod install;
 mod market;
 
 use install::DepotJob;
-pub use install::InstallOptions;
+pub use install::{InstallOptions, RecordWith};
 
 mod content;
 

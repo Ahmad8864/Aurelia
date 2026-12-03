@@ -101,6 +101,34 @@ pub struct InstallOptions {
     pub steam_deck: bool,
     /// Manifest platform override handling.
     pub platform_override: crate::steam_client::PlatformOverride,
+    /// Made in the lease that records an install with no appmanifest yet. Any
+    /// other install drops it.
+    pub record_with: Option<RecordWith>,
+}
+
+/// Another Steam file a new install changes, and the change. The record's lease
+/// covers it, so a running Steam refuses both before either is made.
+pub struct RecordWith {
+    pub file: PathBuf,
+    pub change: Box<dyn FnOnce() + Send>,
+}
+
+impl RecordWith {
+    /// Lease the record at `manifest_path` by `lease`, with `with`'s file, and make
+    /// its change first, so a crash leaves no record without it.
+    pub(super) async fn lease(
+        with: Option<Self>,
+        manifest_path: &Path,
+        lease: impl AsyncFnOnce(&[&Path]) -> Result<Lease>,
+    ) -> Result<Lease> {
+        let mut files = vec![manifest_path];
+        files.extend(with.as_ref().map(|with| with.file.as_path()));
+        let lease = lease(&files).await?;
+        if let Some(with) = with {
+            (with.change)();
+        }
+        Ok(lease)
+    }
 }
 
 /// Where an install downloads, and when it leases its appmanifest.
@@ -239,6 +267,7 @@ impl SteamClient {
             language: chosen_language,
             platform_override,
             steam_deck,
+            record_with,
         } = opts;
         let connection = self.require_connection_owned()?;
 
@@ -760,8 +789,9 @@ impl SteamClient {
                 }
                 Target::Resumed => {
                     let download = format!("{game_name} is downloaded");
-                    let lease =
-                        super::stage::lease_to_apply(&client_clone, &manifest_path, &download);
+                    let lease = RecordWith::lease(record_with, &manifest_path, async |files| {
+                        super::stage::lease_to_apply(&client_clone, files, &download).await
+                    });
                     (lease.await, None)
                 }
             };

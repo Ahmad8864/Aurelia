@@ -1,7 +1,7 @@
 //! Install, dry run, resume and backlog.
 
 use super::*;
-use aurelia::steam_client::PlatformOverride;
+use aurelia::steam_client::{PlatformOverride, RecordWith};
 
 /// Prefer the Windows depot off a Mac; Proton runs it on Linux.
 ///
@@ -289,7 +289,7 @@ pub(crate) async fn install_with(
     }
 
     // Over an installed build, a Steam running from the mapping to the end would
-    // switch builds. A fresh install gives it nothing to switch, so it maps last.
+    // switch builds. A fresh install gives it nothing to switch, so it maps as it's recorded.
     let fresh = !is_dlc && manifest.as_ref().is_some_and(|m| !m.exists());
     let (early_mapping, late_mapping) = match pending_mapping {
         Some(pending) if fresh => (None, Some(pending)),
@@ -301,8 +301,17 @@ pub(crate) async fn install_with(
     };
     let mut applied = early_mapping
         .as_ref()
-        .map(|p| windows_build::apply_mapping(p, app_id, json))
+        .map(|p| windows_build::report_mapping(p, p.write(app_id), app_id, json))
         .unwrap_or_default();
+    // Written by the install's task, whose output reaches no one, so reported here.
+    let (late_written, mut late_mapped) = tokio::sync::oneshot::channel();
+    let record_with = late_mapping.map(|pending| RecordWith {
+        file: pending.config_vdf(),
+        change: Box::new(move || {
+            let written = pending.write(app_id);
+            let _ = late_written.send((pending, written));
+        }),
+    });
 
     let prior = backlog::get(app_id);
     // Recorded first, so a crash stays resumable.
@@ -328,7 +337,7 @@ pub(crate) async fn install_with(
     };
     note_backlog(backlog::upsert(record.clone()));
 
-    let mut outcome = match client
+    let outcome = match client
         .install_game(
             app_id,
             platform,
@@ -338,6 +347,7 @@ pub(crate) async fn install_with(
                 language,
                 platform_override,
                 steam_deck,
+                record_with,
                 ..Default::default()
             },
             Arc::clone(&state),
@@ -381,20 +391,15 @@ pub(crate) async fn install_with(
                 record.downloaded_bytes = record.downloaded_bytes.max(downloaded);
                 record.total_bytes = total;
                 record.reason = Some(format!("{e:#}"));
+                record.error_type = error_type(ErrorKind::SteamRunning);
                 note_backlog(backlog::upsert(record));
             }
             prior => restore_backlog(app_id, prior),
         }
         return outcome.map(|()| serde_json::Value::Null);
     }
-    if outcome.is_ok()
-        && let Some(pending) = &late_mapping
-    {
-        // Refused, the install stays in the backlog, and its resume maps first.
-        match client.lease_steam_files(&[&pending.config_vdf()]).await {
-            Ok(_steam_closed) => applied = windows_build::apply_mapping(pending, app_id, json),
-            Err(err) => outcome = Err(err),
-        }
+    if let Ok((pending, written)) = late_mapped.try_recv() {
+        applied = windows_build::report_mapping(&pending, written, app_id, json);
     }
     finish_backlog(app_id, record, &state, outcome)?;
     drop(mapping_lease);
