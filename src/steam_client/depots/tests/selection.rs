@@ -567,11 +567,12 @@ fn legacy_32bit_depots_yield_to_a_64bit_sibling() {
 }
 
 #[test]
-fn steam_deck_depots_are_skipped() {
+fn deck_and_low_violence_depots_are_skipped() {
     let vdf = appinfo(
         r#""depots" {
             "252373" { "config" { "oslist" "linux" } }
             "252374" { "config" { "oslist" "linux" "steamdeck" "1" } }
+            "252375" { "config" { "oslist" "linux" "lowviolence" "1" } }
         }"#,
     );
     let rows = vdf.value().get_obj(&["depots"]).unwrap();

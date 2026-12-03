@@ -178,6 +178,12 @@ pub(crate) fn deck_only(value: &Value<'_>) -> bool {
     number(value.get_obj(&["config"]).and_then(|c| c.get("steamdeck"))) == Some(1)
 }
 
+/// Steam installs it only for licences flagged low-violence.
+pub(crate) fn low_violence(value: &Value<'_>) -> bool {
+    let config = value.get_obj(&["config"]);
+    number(config.and_then(|c| c.get("lowviolence"))) == Some(1)
+}
+
 /// DLC app a depot belongs to.
 fn depot_owner(row: &Value<'_>) -> Option<String> {
     row.as_obj()

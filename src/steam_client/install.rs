@@ -461,7 +461,8 @@ impl SteamClient {
                                             || !depots::deck_only(value)
                                             || installed.contains_key(&u64::from(d_id)))
                                         && depots::depot_matches_language(value, &language)
-                                        && !superseded.contains(&d_id);
+                                        && !superseded.contains(&d_id)
+                                        && !depots::low_violence(value);
 
                                     let depot_id_u64 = d_id as u64;
                                     let is_allowed = filter_depots
